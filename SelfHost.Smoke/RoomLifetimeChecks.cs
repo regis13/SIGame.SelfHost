@@ -30,7 +30,8 @@ internal static class RoomLifetimeChecks
                 """);
         package.Position = 0;
         var packageId = await packages.UploadAsync(package, default);
-        await using var registry = new GameRegistry(packages, new RecordingHub<HostHub>(), lobby, NullLoggerFactory.Instance, clock);
+        var origins = new PublicOrigins("http://localhost:5080", "http://alias.localhost:5080");
+        await using var registry = new GameRegistry(packages, new RecordingHub<HostHub>(), lobby, NullLoggerFactory.Instance, clock, origins);
         var jsonOptions = new JsonSerializerOptions(JsonSerializerDefaults.Web);
         jsonOptions.Converters.Add(new JsonStringEnumConverter());
         async Task<GameRoom> Create(bool isPrivate = false)
@@ -43,7 +44,7 @@ internal static class RoomLifetimeChecks
                 "packageInfo":{"type":"LibraryItem","uri":"{{packageId}}"},"computerAccounts":[]}
                 """, jsonOptions)!;
             request.RoomSettings.IsPrivate = isPrivate;
-            return await registry.CreateAsync(request, "http://localhost:5080/");
+            return await registry.CreateAsync(request, origins.Primary);
         }
         Check(GameRegistry.EmptyRoomTimeout == TimeSpan.FromMinutes(5), "Empty-room timeout is five minutes");
         var empty = await Create();
@@ -53,17 +54,21 @@ internal static class RoomLifetimeChecks
         clock.Advance(TimeSpan.FromSeconds(1));
         await registry.RemoveEmptyRoomsAsync();
         Check(registry.Find(empty.Id) is null && registry.FindPin(empty.Pin) is null &&
-            !registry.Slice(0).Data.Any(g => g.GameID == empty.Id), "Expired room disappears from ID, PIN and lobby lookup");
+            !registry.Slice(0, origins.Primary).Data.Any(g => g.GameID == empty.Id), "Expired room disappears from ID, PIN and lobby lookup");
         await registry.RemoveEmptyRoomsAsync();
         Check(lobby.Messages.Count(m => m.Method == "GameDeleted" && Equals(m.Args[0], empty.Id)) == 1,
             "Lobby receives one GameDeleted event");
-        Check(await empty.JoinAsync("late", new(empty.Id, "Host", "Showman", "Male", "secret")) == "GameNotFound",
+        var alias = origins.All[1];
+        Check(registry.Slice(0, alias).Data.All(g => g.HostUri == alias.AbsoluteUri), "The room list of an alias has only the alias");
+        Check(origins.ToClient("http://LOCALHOST:5080/a http%3A%2F%2Flocalhost:5080", alias) == "http://alias.localhost:5080/a http%3A%2F%2Falias.localhost:5080",
+            "Links are translated for an alias");
+        Check(await empty.JoinAsync("late", new(empty.Id, "Host", "Showman", "Male", "secret"), origins.Primary) == "GameNotFound",
             "An already captured expired room cannot be rejoined");
 
         var occupied = await Create();
-        Check(await occupied.JoinAsync("host", new(occupied.Id, "Host", "Showman", "Male", "secret")) == "Success",
+        Check(await occupied.JoinAsync("host", new(occupied.Id, "Host", "Showman", "Male", "secret"), origins.Primary) == "Success",
             "Host joins room");
-        Check(await occupied.JoinAsync("viewer", new(occupied.Id, "Viewer", "Viewer", "Male", "secret")) == "Success",
+        Check(await occupied.JoinAsync("viewer", new(occupied.Id, "Viewer", "Viewer", "Male", "secret"), origins.Primary) == "Success",
             "Spectator joins room");
         clock.Advance(TimeSpan.FromHours(1));
         await registry.RemoveEmptyRoomsAsync();
@@ -76,7 +81,7 @@ internal static class RoomLifetimeChecks
         clock.Advance(TimeSpan.FromSeconds(299));
         await registry.RemoveEmptyRoomsAsync();
         Check(registry.Find(occupied.Id) == occupied, "Timeout starts when the last participant leaves");
-        Check(await occupied.JoinAsync("returning", new(occupied.Id, "Viewer", "Viewer", "Male", "secret")) == "Success",
+        Check(await occupied.JoinAsync("returning", new(occupied.Id, "Viewer", "Viewer", "Male", "secret"), origins.Primary) == "Success",
             "Participant can return during grace period");
         clock.Advance(TimeSpan.FromHours(1));
         await registry.RemoveEmptyRoomsAsync();
@@ -91,7 +96,7 @@ internal static class RoomLifetimeChecks
 
         var failedJoin = await Create();
         clock.Advance(TimeSpan.FromMinutes(4));
-        Check(await failedJoin.JoinAsync("wrong", new(failedJoin.Id, "Host", "Showman", "Male", "wrong")) == "WrongPassword",
+        Check(await failedJoin.JoinAsync("wrong", new(failedJoin.Id, "Host", "Showman", "Male", "wrong"), origins.Primary) == "WrongPassword",
             "Invalid join is rejected");
         clock.Advance(TimeSpan.FromMinutes(1));
         await registry.RemoveEmptyRoomsAsync();

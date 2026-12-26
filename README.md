@@ -108,6 +108,10 @@ dotnet run --project SelfHost -c Release --no-build -- --urls http://localhost:5
 `dotnet publish SelfHost -c Release -o artifacts/server`.
 Запускайте `dotnet SelfHost.dll` из каталога публикации; нужен ASP.NET Core Runtime 10.
 
+### Несколько адресов
+
+`PublicUrlAliases` задаёт дополнительные адреса того же сервера через запятую, например `https://game2.example.org,https://game3.example.org`. Комнаты общие. Каждый игрок получает ссылки только с тем адресом, через который он вошёл; неизвестный `Host` получает `PublicUrl`.
+
 При прямом запуске задайте `PublicUrl` и `AccessPassword` через переменные окружения. Сервер ищет клиент в `SIOnline/dist`. Для другой сборки укажите путь в `ClientPath`; папка `assets` должна лежать рядом с `dist`. Без сборки клиента доступна [страница диагностики](http://localhost:5080/probe).
 
 ### Проверки

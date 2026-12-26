@@ -17,9 +17,12 @@ builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<GameRegistry>();
 builder.Services.AddHostedService<EmptyRoomCleanup>();
 builder.WebHost.ConfigureKestrel(o => o.Limits.MaxRequestBodySize = PackageStore.MaxBytes);
+// Use configured, trusted addresses; the Host header only selects one of them.
+var origins = new PublicOrigins(builder.Configuration["PublicUrl"] ?? "http://localhost:5080", builder.Configuration["PublicUrlAliases"]);
+builder.Services.AddSingleton(origins);
 var app = builder.Build();
-// Use a configured, trusted base URL; do not generate game links from arbitrary Host headers.
-var publicUri = (builder.Configuration["PublicUrl"] ?? "http://localhost:5080").TrimEnd('/') + "/";
+var publicUri = origins.Primary.AbsoluteUri;
+string OriginOf(HttpContext context) => origins.For(context).AbsoluteUri;
 app.Use(async (context, next) =>
 {
     context.Response.Headers.XContentTypeOptions = "nosniff";
@@ -42,18 +45,18 @@ app.UseSIOnline();
 app.UseDefaultFiles();
 app.UseStaticFiles();
 app.MapGet("/health", () => Results.Ok(new { status = "ok", prototype = true }));
-app.MapGet("/api/si/servers/", () => new[] { new { uri = publicUri.TrimEnd('/'), protocolVersion = 2 } });
+app.MapGet("/api/si/servers/", (HttpContext context) => new[] { new { uri = OriginOf(context).TrimEnd('/'), protocolVersion = 2 } });
 app.MapGet("/api/v1/info/bots", () => Array.Empty<string>());
 app.MapGet("/api/v1/info/storage-filter/{storageId}", () => new { packages = new { }, tags = Array.Empty<string>() });
-app.MapGet("/api/v1/info/host", () => new
+app.MapGet("/api/v1/info/host", (HttpContext context) => new
 {
-    name = "Local SIGame prototype", host = new Uri(publicUri).Host, port = 0,
-    siHosts = new Dictionary<string, string>(), contentPublicBaseUrls = new[] { publicUri + "media/", publicUri + "avatars/" },
+    name = "Local SIGame prototype", host = origins.For(context).Host, port = 0,
+    siHosts = new Dictionary<string, string>(), contentPublicBaseUrls = new[] { OriginOf(context) + "media/", OriginOf(context) + "avatars/" },
     license = "Experimental self-host using the original SI engine. LAN/VPN use only.",
     maxPackageSizeMb = PackageStore.MaxPackageSizeMb, contentInfos = Array.Empty<object>(), storageInfos = Array.Empty<object>()
 });
-app.MapGet("/api/v1/games", (int pin, GameRegistry games) => games.FindPin(pin) is { IsPrivate: false } game
-    ? Results.Ok(new { hostUri = publicUri, gameId = game.Id }) : Results.NotFound());
+app.MapGet("/api/v1/games", (int pin, GameRegistry games, HttpContext context) => games.FindPin(pin) is { IsPrivate: false } game
+    ? Results.Ok(new { hostUri = OriginOf(context), gameId = game.Id }) : Results.NotFound());
 app.MapPost("/api/local/packages", async (HttpRequest request, PackageStore packages, CancellationToken cancellation) =>
 {
     try { return Results.Ok(new { packageId = await packages.UploadAsync(request.Body, cancellation, request.ContentLength) }); }
@@ -63,17 +66,17 @@ app.MapPost("/api/local/packages", async (HttpRequest request, PackageStore pack
 app.MapPost("/api/local/avatars", async (HttpRequest request, AvatarStore avatars, CancellationToken cancellation) =>
 {
     if (request.ContentLength > AvatarStore.MaxBytes) return Results.BadRequest(new { error = "Avatar exceeds 1 MiB." });
-    try { return Results.Ok(new { uri = publicUri + "avatars/" + await avatars.UploadAsync(request.Body, cancellation) }); }
+    try { return Results.Ok(new { uri = OriginOf(request.HttpContext) + "avatars/" + await avatars.UploadAsync(request.Body, cancellation) }); }
     catch (InvalidDataException ex) { return Results.BadRequest(new { error = ex.Message }); }
 });
 app.MapGet("/avatars/{id}", (string id, AvatarStore avatars) =>
     avatars.Find(id) is { } avatar ? Results.File(avatar.Bytes, avatar.ContentType) : Results.NotFound());
-app.MapPost("/api/v2/games", async (RunGameRequest2 request, GameRegistry games) =>
+app.MapPost("/api/v2/games", async (RunGameRequest2 request, GameRegistry games, HttpContext context) =>
 {
     try
     {
-        var game = await games.CreateAsync(request, publicUri);
-        return Results.Created($"/api/local/games/{game.Id}", new { hostUri = publicUri, gameId = game.Id, isHost = true });
+        var game = await games.CreateAsync(request, origins.For(context));
+        return Results.Created($"/api/local/games/{game.Id}", new { hostUri = OriginOf(context), gameId = game.Id, isHost = true });
     }
     catch (Exception ex) when (ex is InvalidDataException or ArgumentException or NotSupportedException)
     { return Results.BadRequest(new { code = (int)GameCreationResultCode.WrongGameSettings, detail = ex.Message }); }

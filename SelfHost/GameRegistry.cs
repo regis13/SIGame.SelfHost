@@ -5,7 +5,7 @@ using SI.GameServer.Contract;
 namespace SelfHost;
 
 public sealed class GameRegistry(PackageStore packages, IHubContext<HostHub> host,
-    IHubContext<LobbyHub> lobby, ILoggerFactory logs, TimeProvider clock) : IAsyncDisposable
+    IHubContext<LobbyHub> lobby, ILoggerFactory logs, TimeProvider clock, PublicOrigins origins) : IAsyncDisposable
 {
     public static readonly TimeSpan EmptyRoomTimeout = TimeSpan.FromMinutes(5);
     private readonly ConcurrentDictionary<int, GameRoom> games = new();
@@ -13,11 +13,12 @@ public sealed class GameRegistry(PackageStore packages, IHubContext<HostHub> hos
     private int nextId;
     public GameRoom? Find(int id) => games.GetValueOrDefault(id);
     public GameRoom? FindPin(int pin) => games.Values.FirstOrDefault(g => g.Pin == pin);
-    public GamesSlice Slice(int fromId) => new(games.Values.Where(g => !g.IsPrivate && g.Id >= fromId)
-        .OrderBy(g => g.Id).Select(g => g.Info).ToArray(), true);
+    public GamesSlice Slice(int fromId, Uri origin) => new(games.Values.Where(g => !g.IsPrivate && g.Id >= fromId)
+        .OrderBy(g => g.Id).Select(g => origins.ToClient(g.Info, origin)).ToArray(), true);
 
-    public async Task<GameRoom> CreateAsync(RunGameRequest2 request, string publicUri)
+    public async Task<GameRoom> CreateAsync(RunGameRequest2 request, Uri origin)
     {
+        var publicUri = origins.Primary.AbsoluteUri;
         if (request.RoomSettings is null || request.RulesSettings is null || request.TimeSettings is null || request.PackageInfo is null)
             throw new InvalidDataException("Missing game settings.");
         var room = request.RoomSettings;
@@ -40,22 +41,28 @@ public sealed class GameRegistry(PackageStore packages, IHubContext<HostHub> hos
             if (string.IsNullOrEmpty(room.Showman.Name)) room.Showman.Name = SICore.Constants.FreePlace;
             foreach (var player in room.Players)
                 if (string.IsNullOrEmpty(player.Name)) player.Name = SICore.Constants.FreePlace;
+            foreach (var person in room.Players.Append(room.Showman))
+                if (person.AvatarUri is not null) person.AvatarUri = origins.FromClient(person.AvatarUri, origin);
             var document = packages.Open(packageId, publicUri);
             try
             {
                 int pin;
                 do { pin = System.Security.Cryptography.RandomNumberGenerator.GetInt32(100000, 1000000); }
                 while (FindPin(pin) is not null);
-                var game = new GameRoom(Interlocked.Increment(ref nextId), pin, publicUri,
+                var game = new GameRoom(Interlocked.Increment(ref nextId), pin, origins,
                     packageId, document, request, host, lobby, logs, clock);
                 games[game.Id] = game;
-                if (!game.IsPrivate) await lobby.Clients.All.SendAsync("GameCreated", game.Info);
+                if (!game.IsPrivate) await PublishAsync(lobby, origins, "GameCreated", game.Info);
                 return game;
             }
             catch { document.Dispose(); throw; }
         }
         finally { creation.Release(); }
     }
+
+    public static Task PublishAsync(IHubContext<LobbyHub> lobby, PublicOrigins origins, string name, GameInfo info) =>
+        Task.WhenAll(origins.All.Select(origin =>
+            lobby.Clients.Group(LobbyHub.Group(origin)).SendAsync(name, origins.ToClient(info, origin))));
 
     public async Task RemoveEmptyRoomsAsync()
     {

@@ -21,6 +21,8 @@ public sealed class GameRoom : IAsyncDisposable
     private readonly SemaphoreSlim membership = new(1);
     private readonly SemaphoreSlim notifications = new(1);
     private readonly Dictionary<string, Client> clients = new();
+    private readonly Dictionary<string, Uri> clientOrigins = new();
+    private readonly PublicOrigins origins;
     private readonly TimeProvider clock;
     private long? emptySince;
     private volatile GameInfo info;
@@ -32,9 +34,11 @@ public sealed class GameRoom : IAsyncDisposable
     public string Password { get; }
     public GameInfo Info => info;
 
-    public GameRoom(int id, int pin, string publicUri, string packageId, SIDocument document,
+    public GameRoom(int id, int pin, PublicOrigins origins, string packageId, SIDocument document,
         RunGameRequest2 request, IHubContext<HostHub> hostHub, IHubContext<LobbyHub> lobbyHub, ILoggerFactory logs, TimeProvider clock)
     {
+        var publicUri = origins.Primary.AbsoluteUri;
+        this.origins = origins;
         Id = id;
         Pin = pin;
         IsPrivate = request.RoomSettings.IsPrivate;
@@ -83,13 +87,13 @@ public sealed class GameRoom : IAsyncDisposable
         {
             if (disposed) return;
             await hostHub.Clients.Group($"game:{Id}").SendAsync("GamePersonsChanged", Id, info.Persons);
-            if (!IsPrivate) await lobbyHub.Clients.All.SendAsync("GameChanged", info);
+            if (!IsPrivate) await GameRegistry.PublishAsync(lobbyHub, origins, "GameChanged", info);
         }
         catch (Exception ex) { logger.LogWarning(ex, "Could not publish game update"); }
         finally { notifications.Release(); }
     }
 
-    public async Task<string> JoinAsync(string connectionId, JoinRequest request)
+    public async Task<string> JoinAsync(string connectionId, JoinRequest request, Uri origin)
     {
         if (!Enum.TryParse<GameRole>(request.Role, out var role) || !Enum.IsDefined(role)) return "InvalidRole";
         if (string.IsNullOrWhiteSpace(request.UserName) || request.UserName.Length > 40 ||
@@ -108,7 +112,7 @@ public sealed class GameRoom : IAsyncDisposable
             if (node.Contains(request.UserName)) return "NameIsOccupied";
             var client = new Client(request.UserName);
             client.MessageReceived += message => new ValueTask(hostHub.Clients.Client(connectionId)
-                .SendAsync("Receive", new OutgoingMessage(message.Text, message.IsSystem, message.Sender)));
+                .SendAsync("Receive", new OutgoingMessage(origins.ToClient(message.Text, origin), message.IsSystem, message.Sender)));
             client.ConnectTo(node);
             var result = await game.AuthenticateAsync(request.UserName, request.Sex == "Male", role, password);
             if (result != AuthenticationResult.Ok)
@@ -117,6 +121,7 @@ public sealed class GameRoom : IAsyncDisposable
                 return result.ToString();
             }
             clients.Add(connectionId, client);
+            clientOrigins[connectionId] = origin;
             emptySince = null;
             await hostHub.Groups.AddToGroupAsync(connectionId, $"game:{Id}");
             return "Success";
@@ -141,17 +146,19 @@ public sealed class GameRoom : IAsyncDisposable
         try
         {
             if (!clients.TryGetValue(connectionId, out var client)) throw new HubException("Join a game first");
+            var text = origins.FromClient(message.Text, clientOrigins[connectionId]);
             if (!message.IsSystem)
             {
                 if (message.Text.Length > 250) throw new HubException("Chat message exceeds 250 characters");
                 // SICore treats message text as commands even for chat. Keep chat out of the engine.
-                await hostHub.Clients.GroupExcept($"game:{Id}", connectionId)
-                    .SendAsync("Receive", new OutgoingMessage(message.Text, false, client.Name));
+                await Task.WhenAll(clientOrigins.Where(p => p.Key != connectionId).GroupBy(p => p.Value, p => p.Key)
+                    .Select(group => hostHub.Clients.Clients(group.ToArray())
+                        .SendAsync("Receive", new OutgoingMessage(origins.ToClient(text, group.Key), false, client.Name))));
                 return;
             }
             if (message.IsSystem && !Commands.Contains(message.Text.Split('\n')[0])) throw new HubException("Unsupported command");
             // Identity is bound to the connection; never trust the supplied Sender.
-            client.SendMessage(message.Text, message.IsSystem, message.Receiver);
+            client.SendMessage(text, message.IsSystem, message.Receiver);
         }
         finally { membership.Release(); }
     }
@@ -162,6 +169,7 @@ public sealed class GameRoom : IAsyncDisposable
         try
         {
             if (!clients.Remove(connectionId, out var client)) return;
+            clientOrigins.Remove(connectionId);
             if (clients.Count == 0) emptySince = clock.GetTimestamp();
             node.DeleteClient(client.Name);
             await game.OnMessageReceivedAsync(new SIData.Message($"DISCONNECT\n{client.Name}\n+", "@", "@"));
@@ -203,6 +211,7 @@ public sealed class GameRoom : IAsyncDisposable
         {
             document.Dispose();
             clients.Clear();
+            clientOrigins.Clear();
             // Drain earlier GameChanged sends before the registry broadcasts GameDeleted.
             await notifications.WaitAsync();
             notifications.Release();
