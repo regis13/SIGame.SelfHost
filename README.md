@@ -112,6 +112,10 @@ dotnet run --project SelfHost -c Release --no-build -- --urls http://localhost:5
 
 `PublicUrlAliases` задаёт дополнительные адреса того же сервера через запятую, например `https://game2.example.org,https://game3.example.org`. Комнаты общие. Каждый игрок получает ссылки только с тем адресом, через который он вошёл; неизвестный `Host` получает `PublicUrl`.
 
+### Общий вход с порталом
+
+Если задать `PortalCookie=games-portal`, сервер принимает и вход на [портале игр](https://github.com/regis13/games-portal) с тем же паролем: повторно вводить пароль не нужно. Cookie портала действует только на его домене и поддоменах. Собственная страница входа продолжает работать.
+
 При прямом запуске задайте `PublicUrl` и `AccessPassword` через переменные окружения. Сервер ищет клиент в `SIOnline/dist`. Для другой сборки укажите путь в `ClientPath`; папка `assets` должна лежать рядом с `dist`. Без сборки клиента доступна [страница диагностики](http://localhost:5080/probe).
 
 ### Проверки
@@ -120,6 +124,12 @@ dotnet run --project SelfHost -c Release --no-build -- --urls http://localhost:5
 
 ```sh
 dotnet run --project SelfHost.Smoke -c Release -- --room-lifetime
+```
+
+Проверка входа через портал:
+
+```sh
+dotnet run --project SelfHost.Smoke -c Release -- --portal-login
 ```
 
 Для проверки игры запустите тестовый сервер с веб-клиентом. Если включена защита, передайте тесту пароль через переменную окружения `ACCESS_PASSWORD`. Проверка создаст комнату:

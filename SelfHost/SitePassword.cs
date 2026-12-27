@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading.RateLimiting;
@@ -18,6 +19,7 @@ internal static class SitePassword
 
         var expected = SHA256.HashData(Encoding.UTF8.GetBytes(password));
         var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        var portal = app.Configuration["PortalCookie"] is { Length: > 0 } name ? new PortalLogin(name, password, TimeProvider.System) : null;
         var https = new Uri(publicUri).Scheme == Uri.UriSchemeHttps;
         var attempts = new SlidingWindowRateLimiter(new()
         {
@@ -68,7 +70,7 @@ internal static class SitePassword
                 return;
             }
 
-            if (request.Cookies[Cookie] == token)
+            if (request.Cookies[Cookie] == token || portal?.Accepts(request.Cookies) == true)
             {
                 await next();
                 return;
@@ -107,4 +109,25 @@ internal static class SitePassword
         };
         </script></html>
         """;
+}
+
+/// <summary>
+/// Accepts a login on the games portal (github.com/regis13/games-portal) that uses the same password.
+/// The cookie is "expiry.signature": Unix seconds and an HMAC-SHA256 with a key made from the password.
+/// </summary>
+public sealed class PortalLogin(string cookieName, string password, TimeProvider time)
+{
+    private readonly byte[] _key = HMACSHA256.HashData(Encoding.UTF8.GetBytes(password), "games-portal cookie key v1"u8);
+
+    public bool Accepts(IRequestCookieCollection cookies) => IsValid(cookies[cookieName]);
+
+    public bool IsValid(string? value)
+    {
+        if (value?.Split('.') is not [var expiry, var signature] ||
+            !long.TryParse(expiry, NumberStyles.None, CultureInfo.InvariantCulture, out var seconds)) return false;
+        var expected = Convert.ToBase64String(HMACSHA256.HashData(_key, Encoding.UTF8.GetBytes(expiry)))
+            .TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        return CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(expected), Encoding.UTF8.GetBytes(signature))
+            && time.GetUtcNow().ToUnixTimeSeconds() < seconds;
+    }
 }

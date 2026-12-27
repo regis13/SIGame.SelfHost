@@ -14,6 +14,12 @@ if (args.FirstOrDefault() == "--room-lifetime")
     return;
 }
 
+if (args.FirstOrDefault() == "--portal-login")
+{
+    PortalLoginChecks.Run();
+    return;
+}
+
 var uri = args.FirstOrDefault() ?? "http://localhost:5080";
 using var handler = new HttpClientHandler();
 using var http = new HttpClient(handler) { BaseAddress = new Uri(uri), Timeout = TimeSpan.FromSeconds(15) };
