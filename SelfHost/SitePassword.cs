@@ -19,6 +19,9 @@ internal static class SitePassword
 
         var expected = SHA256.HashData(Encoding.UTF8.GetBytes(password));
         var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        // A cookie made from a guessed password can be tried on each page, without the login limit.
+        if (app.Configuration["PortalCookie"] is { Length: > 0 } && password.Length < 20)
+            throw new InvalidOperationException("PortalCookie needs a random AccessPassword of at least 20 characters.");
         var portal = app.Configuration["PortalCookie"] is { Length: > 0 } name ? new PortalLogin(name, password, TimeProvider.System) : null;
         var https = new Uri(publicUri).Scheme == Uri.UriSchemeHttps;
         var attempts = new SlidingWindowRateLimiter(new()
